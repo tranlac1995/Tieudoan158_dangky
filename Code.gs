@@ -1563,8 +1563,6 @@ ${JSON.stringify(question)}
     verified: false,
 
     answer:
-      "NỘI DUNG AI TRA CỨU - CHƯA ĐƯỢC " +
-      "CÁN BỘ XÁC NHẬN\n\n" +
       result.answer +
       "\n\nĐồng chí cần đối chiếu văn bản " +
       "gốc hoặc liên hệ cán bộ phụ trách " +
@@ -2586,8 +2584,6 @@ OK, GENERAL, INSUFFICIENT, CLARIFY.
     verified: false,
 
     answer:
-      "NỘI DUNG AI TRA CỨU - CHƯA ĐƯỢC " +
-      "CÁN BỘ XÁC NHẬN\n\n" +
       result.answer +
       "\n\nVui lòng đối chiếu văn bản gốc " +
       "trước khi áp dụng.",
@@ -3057,7 +3053,7 @@ function assistantReply_(answer,type,citations) {
   citations=citations||[];
   return {success:true,type:type,verified:false,answer:answer,source:"",citations:citations,url:""};
 }
-function askAssistant(question, history) {
+function askAssistantCore_(question, history) {
   question=String(question||"").trim();
   if(!question||question.length>500) return {success:false,answer:"Vui lòng nhập câu hỏi hợp lệ."};
   const past=Array.isArray(history)?history.slice(-6).filter(x=>x&&typeof x.text==="string"&&["user","assistant"].includes(x.role)).map(x=>({role:x.role,text:x.text.slice(0,1000)})):[];
@@ -3116,3 +3112,11 @@ function askAssistant(question, history) {
 }
 function testUpgradeAssistant(){Logger.log(JSON.stringify(askAssistant("Luật Nghĩa vụ quân sự",[])));}
 function testGeneralAssistant(){Logger.log(JSON.stringify(askAssistant("Vì sao trời có mưa?",[])));}
+
+function askAssistant(question, history) {
+  const result = askAssistantCore_(question, history);
+  if (typeof result.answer === "string") {
+    result.answer = 'Tôi là trợ lý của đồng chí Lê Khánh Hòa - Ban Chỉ huy quân sự phường Đồ Sơn, xin trả lời như sau:' + "\n\n" + result.answer.replace(/^\s*NỘI DUNG AI TRA CỨU\s*-\s*CHƯA ĐƯỢC CÁN BỘ XÁC NHẬN\s*/i, "").trim();
+  }
+  return result;
+}
