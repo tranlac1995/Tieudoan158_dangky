@@ -1,43 +1,1612 @@
-/** Quản lý hành chính và khảo sát ẩn danh cấp Tiểu đoàn.
- * Chạy khoiTao trong Apps Script gắn với Google Sheets mới.
- * Triển khai chỉ cho người được phép truy cập; không dùng JSONP công khai.
- */
-const CO_CAU_DON_VI = Object.fromEntries(Array.from({length:4},(_,i)=>['Đại đội '+(i+1),Array.from({length:3},(_,j)=>'Trung đội '+(i*3+j+1))]));
-const HEADERS = {
- QUAN_NHAN:['MaQN','HoTen','CapBac','ChucVu','DonVi','TrungDoi','TrangThai','NgayTao','CapNhat'],
- KHAO_SAT:['MaKhaoSat','TenKhaoSat','NoiDung','NgayBatDau','NgayKetThuc','TrangThai'],
- CAU_HOI:['MaCauHoi','MaKhaoSat','NoiDungCauHoi','PhuongAn','ThuTu'],
- TRA_LOI_AN_DANH:['MaKhaoSat','MaCauHoi','PhuongAn']
-};
-function khoiTao(){
- const ss=SpreadsheetApp.getActiveSpreadsheet(); if(!ss) throw Error('Hãy mở Apps Script từ Google Sheets mới.');
- PropertiesService.getScriptProperties().setProperty('DB_ID',ss.getId());
- PropertiesService.getScriptProperties().setProperty('OWNER_EMAIL',Session.getEffectiveUser().getEmail());
- for(const [name,h] of Object.entries(HEADERS)){
- let s=ss.getSheetByName(name)||ss.insertSheet(name);
- if(!s.getLastRow()){s.appendRow(h);s.setFrozenRows(1);s.getRange(1,1,1,h.length).setBackground('#07543e').setFontColor('#ffffff').setFontWeight('bold');}
- else if(JSON.stringify(s.getRange(1,1,1,h.length).getDisplayValues()[0])!==JSON.stringify(h)) throw Error('Sai cấu trúc: '+name);
- } return 'Khởi tạo thành công';
+
+/************************************************************
+ * HỆ THỐNG QUẢN LÝ THĂM THÂN - TRUNG ĐOÀN 568
+ * BẢN BỔ SUNG QUẢN TRỊ VÀ PHÂN QUYỀN
+ *
+ * Dữ liệu đăng ký: tieudoanhy2 (A-N)
+ * Tài khoản: TAI_KHOAN
+ * Nhật ký: NHAT_KY
+ * Cấu hình: Script Properties
+ ************************************************************/
+
+const SHEET_NAME = "tieudoanhy2";
+const USER_SHEET = "TAI_KHOAN";
+const LOG_SHEET = "NHAT_KY";
+const MEMBER_SHEET = "CHI_TIET_THAN_NHAN";
+const ROSTER_CONFIG_SHEET = "CAU_HINH_THAM_THAN";
+
+const ROLES = ["admin", "manager", "gate"];
+const SESSION_SECONDS = 21600; // 6 giờ
+
+// ==========================================================
+// HÀM DÙNG CHUNG
+// ==========================================================
+
+function getSheet() {
+  const s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!s) throw new Error("Không tìm thấy trang tính: " + SHEET_NAME);
+  return s;
 }
-function auth_(){const email=Session.getActiveUser().getEmail();const owner=PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL');if(!email||!owner||email!==owner)throw Error('Không có quyền quản trị.');}
-function sheet_(n){return SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('DB_ID')).getSheetByName(n);}
-function rows_(n){const s=sheet_(n),h=HEADERS[n];if(s.getLastRow()<2)return [];return s.getRange(2,1,s.getLastRow()-1,h.length).getDisplayValues().map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]])));}
-function id_(p){return p+Utilities.getUuid().replace(/-/g,'');}
-function lock_(fn){const l=LockService.getScriptLock();l.waitLock(15000);try{return fn();}finally{l.releaseLock();}}
-function clean_(v){const s=String(v??'').trim();return /^[=+\-@]/.test(s)?"'"+s:s;}
-function getCoCauDonVi(){return CO_CAU_DON_VI;}
-function kiemTraKetNoi(){auth_();return {success:true,message:'Kết nối thành công',soSheet:Object.keys(HEADERS).length};}
-function kiemTraKetNoiVaCauTruc(){return kiemTraKetNoi();}
-function getDanhSachQuanNhan(){auth_();return rows_('QUAN_NHAN');}
-function timKiemQuanNhan(keyword,donVi,trungDoi){const q=String(keyword||'').toLowerCase();return getDanhSachQuanNhan().filter(r=>(!donVi||r.DonVi===donVi)&&(!trungDoi||r.TrungDoi===trungDoi)&&Object.values(r).join(' ').toLowerCase().includes(q));}
-function validate_(d){if(!String(d.HoTen||'').trim())throw Error('Thiếu họ tên');if(!Object.hasOwn(CO_CAU_DON_VI,d.DonVi)||!CO_CAU_DON_VI[d.DonVi].includes(d.TrungDoi))throw Error('Sai cơ cấu đơn vị');}
-function themQuanNhan(d){auth_();validate_(d);return lock_(()=>{const ma=id_('QN');sheet_('QUAN_NHAN').appendRow([ma,...['HoTen','CapBac','ChucVu','DonVi','TrungDoi'].map(k=>clean_(d[k])),clean_(d.TrangThai||'Đang công tác'),new Date(),new Date()]);return {success:true,MaQN:ma};});}
-function suaQuanNhan(ma,d){auth_();return lock_(()=>{const r=rows_('QUAN_NHAN'),i=r.findIndex(x=>x.MaQN===ma);if(i<0)throw Error('Không tìm thấy hồ sơ');const x={...r[i],...d};validate_(x);sheet_('QUAN_NHAN').getRange(i+2,2,1,8).setValues([[...['HoTen','CapBac','ChucVu','DonVi','TrungDoi','TrangThai'].map(k=>clean_(x[k])),r[i].NgayTao,new Date()]]);return {success:true};});}
-function xoaQuanNhan(ma){auth_();return lock_(()=>{const i=rows_('QUAN_NHAN').findIndex(x=>x.MaQN===ma);if(i<0)throw Error('Không tìm thấy hồ sơ');sheet_('QUAN_NHAN').deleteRow(i+2);return {success:true};});}
-function getDashboardData(){auth_();const r=rows_('QUAN_NHAN').filter(x=>x.TrangThai==='Đang công tác');return {tongQuanNhan:r.length,soKhaoSat:rows_('KHAO_SAT').length,donVi:Object.entries(CO_CAU_DON_VI).map(([d,ts])=>({DonVi:d,Tong:r.filter(x=>x.DonVi===d).length,TrungDoi:ts.map(t=>({Ten:t,Tong:r.filter(x=>x.DonVi===d&&x.TrungDoi===t).length}))}))};}
-function taoKhaoSatDayDu(d){auth_();const qs=d.CauHoi;if(!String(d.TenKhaoSat||'').trim()||!Array.isArray(qs)||!qs.length)throw Error('Thiếu nội dung khảo sát');if(qs.some(q=>!String(q.NoiDungCauHoi||'').trim()||!Array.isArray(q.PhuongAn)||q.PhuongAn.length<2))throw Error('Mỗi câu cần ít nhất hai lựa chọn');return lock_(()=>{const ma=id_('KS');sheet_('KHAO_SAT').appendRow([ma,clean_(d.TenKhaoSat),clean_(d.NoiDung),clean_(d.NgayBatDau),clean_(d.NgayKetThuc),'Đang diễn ra']);const s=sheet_('CAU_HOI');const a=qs.map((q,i)=>[id_('CH'),ma,clean_(q.NoiDungCauHoi),JSON.stringify(q.PhuongAn.map(String)),i+1]);s.getRange(s.getLastRow()+1,1,a.length,5).setValues(a);return {success:true,MaKhaoSat:ma};});}
-function getDanhSachKhaoSat(){return rows_('KHAO_SAT').filter(x=>x.TrangThai==='Đang diễn ra');}
-function getCauHoiTheoKhaoSat(ma){if(!getDanhSachKhaoSat().some(x=>x.MaKhaoSat===ma))throw Error('Khảo sát không mở');return rows_('CAU_HOI').filter(x=>x.MaKhaoSat===ma).map(x=>({...x,PhuongAn:JSON.parse(x.PhuongAn)}));}
-function luuKhaoSatAnDanh(ma,answers){return lock_(()=>{const qs=getCauHoiTheoKhaoSat(ma);if(!qs.length||!answers||qs.some(q=>!q.PhuongAn.includes(answers[q.MaCauHoi])))throw Error('Câu trả lời không hợp lệ');const a=qs.map(q=>[ma,q.MaCauHoi,clean_(answers[q.MaCauHoi])]);const s=sheet_('TRA_LOI_AN_DANH');s.getRange(s.getLastRow()+1,1,a.length,3).setValues(a);return {success:true};});}
-function tongHopKhaoSat(ma){auth_();const rs=rows_('TRA_LOI_AN_DANH').filter(x=>x.MaKhaoSat===ma);return rows_('CAU_HOI').filter(q=>q.MaKhaoSat===ma).map(q=>{const a=rs.filter(x=>x.MaCauHoi===q.MaCauHoi);return {CauHoi:q.NoiDungCauHoi,Tong:a.length<5?null:a.length,PhuongAn: a.length<5?[]:JSON.parse(q.PhuongAn).map(p=>({Ten:p,SoLuong:a.filter(x=>x.PhuongAn===clean_(p)).length}))};});}
-function doGet(){return HtmlService.createHtmlOutput('<h2>Quản lý hành chính Tiểu đoàn</h2><p>Backend đã sẵn sàng. Cần giao diện HTML tương thích sử dụng google.script.run.</p>');}
+// ==========================================================
+// BẢNG LƯU CHI TIẾT TỪNG THÂN NHÂN
+// ==========================================================
+
+function getMemberSheet() {
+  return getOrCreateSheet(MEMBER_SHEET, [
+    "Mã QR nhóm",
+    "STT",
+    "Họ tên thân nhân",
+    "Số CCCD",
+    "Mối quan hệ",
+    "Trạng thái",
+    "Thời gian vào",
+    "Thời gian ra"
+  ]);
+}
+// LẤY DANH SÁCH THÂN NHÂN THEO MÃ QR NHÓM
+function getMembersByQR(maQR) {
+  const s = getMemberSheet();
+  const values = s.getDataRange().getDisplayValues();
+  const result = [];
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0]).trim() === String(maQR).trim()) {
+      result.push({
+        maQR: values[i][0],
+        stt: values[i][1],
+        hoten: values[i][2],
+        cccd: values[i][3],
+        quanhe: values[i][4],
+        trangthai: values[i][5],
+        thoigianvao: values[i][6],
+        thoigianra: values[i][7]
+      });
+    }
+  }
+
+  return result;
+}
+function getOrCreateSheet(name, headers) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let s = ss.getSheetByName(name);
+
+  if (!s) {
+    s = ss.insertSheet(name);
+    s.appendRow(headers);
+    s.setFrozenRows(1);
+  } else if (s.getLastRow() === 0) {
+    s.appendRow(headers);
+    s.setFrozenRows(1);
+  }
+
+  return s;
+}
+
+function getUserSheet() {
+  return getOrCreateSheet(USER_SHEET, [
+    "Tên đăng nhập",
+    "Mật khẩu mã hóa",
+    "Muối",
+    "Họ tên",
+    "Vai trò",
+    "Trạng thái",
+    "Ngày tạo",
+    "Ngày cập nhật",
+    "Đổi mật khẩu lần đầu"
+  ]);
+}
+
+function getLogSheet() {
+  return getOrCreateSheet(LOG_SHEET, [
+    "Thời gian",
+    "Tên đăng nhập",
+    "Họ tên",
+    "Hoạt động",
+    "Nội dung",
+    "Vai trò"
+  ]);
+}
+
+function jsonResponse(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function getCurrentTime() {
+  return Utilities.formatDate(
+    new Date(),
+    Session.getScriptTimeZone(),
+    "dd/MM/yyyy HH:mm:ss"
+  );
+}
+
+function findRowByQR(sheet, maQR) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return -1;
+
+  const list = sheet.getRange(2, 14, lastRow - 1, 1).getDisplayValues();
+
+  for (let i = 0; i < list.length; i++) {
+    if (String(list[i][0]).trim() === String(maQR).trim()) {
+      return i + 2;
+    }
+  }
+
+  return -1;
+}
+
+// ==========================================================
+// MÃ HÓA MẬT KHẨU
+// ==========================================================
+
+function hashPassword(password, salt) {
+  const bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(salt) + ":" + String(password),
+    Utilities.Charset.UTF_8
+  );
+
+  return Utilities.base64EncodeWebSafe(bytes);
+}
+
+function createSalt() {
+  return Utilities.getUuid() + Utilities.getUuid();
+}
+
+function validPassword(password) {
+  return typeof password === "string" && password.length >= 8;
+}
+
+// ==========================================================
+// NHẬT KÝ HOẠT ĐỘNG
+// ==========================================================
+
+function writeLog(user, action, detail) {
+  try {
+    getLogSheet().appendRow([
+      getCurrentTime(),
+      user ? user.username : "SYSTEM",
+      user ? user.fullname : "Hệ thống",
+      action,
+      detail || "",
+      user ? user.role : "system"
+    ]);
+  } catch (e) {
+    console.error("Không ghi được nhật ký:", e);
+  }
+}
+
+// ==========================================================
+// KHỞI TẠO HỆ THỐNG QUẢN TRỊ - CHẠY MỘT LẦN
+// ==========================================================
+
+function setupAdminSystem() {
+  const users = getUserSheet();
+  getLogSheet();
+
+  if (users.getLastRow() > 1) {
+    Logger.log("Đã có tài khoản. Không tạo tài khoản mặc định mới.");
+    return;
+  }
+
+  const username = "admin";
+  const password = Utilities.getUuid().replace(/-/g, "").substring(0, 12) + "A!";
+  const salt = createSalt();
+
+  users.appendRow([
+    username,
+    hashPassword(password, salt),
+    salt,
+    "Quản trị viên",
+    "admin",
+    true,
+    getCurrentTime(),
+    getCurrentTime(),
+    true
+  ]);
+
+  Logger.log("TÀI KHOẢN QUẢN TRỊ BAN ĐẦU");
+  Logger.log("Tên đăng nhập: " + username);
+  Logger.log("Mật khẩu: " + password);
+  Logger.log("Hãy lưu mật khẩu này và đăng nhập để đổi mật khẩu.");
+}
+
+// ==========================================================
+// ĐỌC TÀI KHOẢN
+// ==========================================================
+
+function getUsers() {
+  const s = getUserSheet();
+  const values = s.getDataRange().getValues();
+  const result = [];
+
+  for (let i = 1; i < values.length; i++) {
+    result.push({
+      row: i + 1,
+      username: values[i][0],
+      fullname: values[i][3],
+      role: values[i][4],
+      active: values[i][5] === true,
+      created: values[i][6],
+      updated: values[i][7],
+      mustChange: values[i][8] === true,
+      donvi: String(values[i][9] || "").trim()
+    });
+  }
+
+  return result;
+}
+
+function findUser(username) {
+  const s = getUserSheet();
+  const values = s.getDataRange().getValues();
+  const target = String(username || "").trim().toLowerCase();
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0]).toLowerCase() === target) {
+      return {
+        row: i + 1,
+        username: String(values[i][0]),
+        passwordHash: String(values[i][1]),
+        salt: String(values[i][2]),
+        fullname: String(values[i][3]),
+        role: String(values[i][4]),
+        active: values[i][5] === true,
+        mustChange: values[i][8] === true,
+        donvi: String(values[i][9] || "").trim()
+      };
+    }
+  }
+
+  return null;
+}
+// ==========================================================
+// PHIÊN ĐĂNG NHẬP
+// ==========================================================
+
+function createSession(user) {
+  const token = Utilities.getUuid() + Utilities.getUuid();
+
+  CacheService.getScriptCache().put(
+    "SESSION_" + token,
+    JSON.stringify({
+      username: user.username,
+      fullname: user.fullname,
+      role: user.role,
+      mustChange: user.mustChange
+    }),
+    SESSION_SECONDS
+  );
+
+  return token;
+}
+
+function getSession(token) {
+  if (!token) return null;
+
+  const value = CacheService.getScriptCache()
+    .get("SESSION_" + token);
+
+  if (!value) return null;
+
+  try {
+    const session = JSON.parse(value);
+    const user = findUser(session.username);
+
+    if (!user || !user.active) return null;
+
+    return {
+      username: user.username,
+      fullname: user.fullname,
+      role: user.role,
+      mustChange: user.mustChange,
+      donvi: user.donvi
+    };
+
+  } catch (e) {
+    return null;
+  }
+}
+
+function requireRole(token, allowedRoles) {
+  const user = getSession(token);
+
+  if (!user) {
+    throw new Error("Phiên đăng nhập không hợp lệ hoặc đã hết hạn.");
+  }
+
+  if (allowedRoles.indexOf(user.role) === -1) {
+    throw new Error("Bạn không có quyền thực hiện chức năng này.");
+  }
+
+  return user;
+}
+
+// ==========================================================
+// QUẢN LÝ TÀI KHOẢN
+// ==========================================================
+
+function saveUser(payload, currentUser) {
+  const username = String(payload.username || "").trim().toLowerCase();
+  const fullname = String(payload.fullname || "").trim();
+  const role = String(payload.role || "").trim();
+  const password = String(payload.password || "");
+
+  if (!currentUser || currentUser.role !== "admin") {
+    throw new Error("Bạn không có quyền quản lý tài khoản.");
+  }
+
+  if (!/^[a-z0-9._-]{3,30}$/.test(username)) {
+    throw new Error("Tên đăng nhập không hợp lệ.");
+  }
+
+  if (!fullname) {
+    throw new Error("Vui lòng nhập họ tên.");
+  }
+
+  if (ROLES.indexOf(role) === -1) {
+    throw new Error("Vai trò không hợp lệ.");
+  }
+
+  const existing = findUser(username);
+  const s = getUserSheet();
+
+  const donvi = role === "manager"
+    ? String(
+        payload.donvi !== undefined
+          ? payload.donvi
+          : (existing ? existing.donvi : "")
+      ).trim()
+    : "";
+
+  if (role === "manager" && !donvi) {
+    throw new Error("Vui lòng chọn đơn vị phụ trách.");
+  }
+
+  if (password && !validPassword(password)) {
+    throw new Error("Mật khẩu phải có ít nhất 8 ký tự.");
+  }
+
+  if (existing) {
+
+    s.getRange(existing.row, 4).setValue(fullname);
+    s.getRange(existing.row, 5).setValue(role);
+    s.getRange(existing.row, 8).setValue(getCurrentTime());
+    s.getRange(existing.row, 10).setValue(donvi);
+
+    if (payload.active !== undefined) {
+      s.getRange(existing.row, 6)
+        .setValue(payload.active === true);
+    }
+
+    if (password) {
+      const salt = createSalt();
+
+      s.getRange(existing.row, 2)
+        .setValue(hashPassword(password, salt));
+
+      s.getRange(existing.row, 3).setValue(salt);
+      s.getRange(existing.row, 9).setValue(true);
+    }
+
+    writeLog(
+      currentUser,
+      "CẬP NHẬT TÀI KHOẢN",
+      username
+    );
+
+    return "Đã cập nhật tài khoản.";
+  }
+
+  if (!validPassword(password)) {
+    throw new Error("Mật khẩu tạo mới phải có ít nhất 8 ký tự.");
+  }
+
+  const salt = createSalt();
+
+  s.appendRow([
+    username,
+    hashPassword(password, salt),
+    salt,
+    fullname,
+    role,
+    true,
+    getCurrentTime(),
+    getCurrentTime(),
+    true,
+    donvi
+  ]);
+
+  writeLog(
+    currentUser,
+    "TẠO TÀI KHOẢN",
+    username
+  );
+
+  return "Đã tạo tài khoản mới.";
+}
+
+function disableUser(username, currentUser) {
+  username = String(username || "").trim().toLowerCase();
+
+  if (username === currentUser.username) {
+    throw new Error("Không thể tự khóa tài khoản đang đăng nhập.");
+  }
+
+  const target = findUser(username);
+  if (!target) throw new Error("Không tìm thấy tài khoản.");
+
+  if (target.role === "admin" && target.active) {
+    const admins = getUsers().filter(u => u.role === "admin" && u.active);
+    if (admins.length <= 1) {
+      throw new Error("Không thể khóa quản trị viên cuối cùng.");
+    }
+  }
+
+  getUserSheet().getRange(target.row, 6).setValue(false);
+  writeLog(currentUser, "KHÓA TÀI KHOẢN", username);
+
+  return "Đã khóa tài khoản.";
+}
+
+function resetUserPassword(username, newPassword, currentUser) {
+  username = String(username || "").trim().toLowerCase();
+
+  if (!validPassword(newPassword)) {
+    throw new Error("Mật khẩu mới phải có ít nhất 8 ký tự.");
+  }
+
+  const target = findUser(username);
+  if (!target) throw new Error("Không tìm thấy tài khoản.");
+
+  const salt = createSalt();
+  const s = getUserSheet();
+
+  s.getRange(target.row, 2).setValue(hashPassword(newPassword, salt));
+  s.getRange(target.row, 3).setValue(salt);
+  s.getRange(target.row, 8).setValue(getCurrentTime());
+  s.getRange(target.row, 9).setValue(true);
+
+  writeLog(currentUser, "CẤP LẠI MẬT KHẨU", username);
+
+  return "Đã cấp lại mật khẩu. Người dùng phải đổi mật khẩu khi đăng nhập.";
+}
+
+// ==========================================================
+// CẤU HÌNH HỆ THỐNG
+// ==========================================================
+
+function readConfig() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    tenHeThong: props.getProperty("CFG_TEN_HE_THONG") || "Hệ thống quản lý thăm thân",
+    tenDonVi: props.getProperty("CFG_TEN_DON_VI") || "Trung đoàn 568",
+    tuDongLamMoi: props.getProperty("CFG_TU_DONG_LAM_MOI") || "5000",
+    ghiChu: props.getProperty("CFG_GHI_CHU") || ""
+  };
+}
+
+function saveConfig(config, user) {
+  const props = PropertiesService.getScriptProperties();
+
+  props.setProperties({
+    CFG_TEN_HE_THONG: String(config.tenHeThong || "").trim(),
+    CFG_TEN_DON_VI: String(config.tenDonVi || "").trim(),
+    CFG_TU_DONG_LAM_MOI: String(config.tuDongLamMoi || "5000"),
+    CFG_GHI_CHU: String(config.ghiChu || "").trim()
+  });
+
+  writeLog(user, "CẬP NHẬT CẤU HÌNH", "Cập nhật cấu hình hệ thống");
+  return "Đã lưu cấu hình.";
+}
+
+// ==========================================================
+// TỔNG QUÂN SỐ VÀ THỐNG KÊ QUÂN NHÂN ĐƯỢC THĂM
+// Lưu riêng để không thay đổi cấu trúc các sheet hiện có.
+// ==========================================================
+
+function getRosterConfigSheet() {
+  return getOrCreateSheet(ROSTER_CONFIG_SHEET, [
+    "Khóa",
+    "Giá trị",
+    "Cập nhật lúc",
+    "Người cập nhật"
+  ]);
+}
+
+function getRosterTotalValue() {
+  const s = getRosterConfigSheet();
+  const values = s.getDataRange().getDisplayValues();
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0]).trim() === "TONG_QUAN_SO") {
+      const n = Number(values[i][1]);
+      return Number.isInteger(n) && n >= 0 ? n : 0;
+    }
+  }
+  return 0;
+}
+
+function countVisitedSoldiers() {
+  const values = getSheet().getDataRange().getDisplayValues();
+  const people = new Set();
+  for (let i = 1; i < values.length; i++) {
+    const name = String(values[i][5] || "").trim().toLowerCase();
+    if (!name) continue;
+    const unit = String(values[i][8] || "").trim().toLowerCase();
+    people.add(name + "|" + unit);
+  }
+  return people.size;
+}
+
+function getRosterStats() {
+  const tongQuanSo = getRosterTotalValue();
+  const daDuocTham = countVisitedSoldiers();
+  return {
+    success: true,
+    tongQuanSo: tongQuanSo,
+    daDuocTham: daDuocTham,
+    chuaDuocTham: Math.max(0, tongQuanSo - daDuocTham)
+  };
+}
+
+function saveRosterTotalValue(value, user) {
+  const total = Number(value);
+  if (!Number.isSafeInteger(total) || total < 0) {
+    throw new Error("Tổng quân số phải là số nguyên không âm.");
+  }
+
+  const s = getRosterConfigSheet();
+  const values = s.getDataRange().getDisplayValues();
+  let row = -1;
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0]).trim() === "TONG_QUAN_SO") {
+      row = i + 1;
+      break;
+    }
+  }
+  const record = ["TONG_QUAN_SO", total, getCurrentTime(), user ? user.username : ""];
+  if (row === -1) s.appendRow(record);
+  else s.getRange(row, 1, 1, record.length).setValues([record]);
+
+  writeLog(user, "CẬP NHẬT TỔNG QUÂN SỐ", String(total));
+  return getRosterStats();
+}
+
+// ==========================================================
+// ĐĂNG NHẬP VÀ ĐỔI MẬT KHẨU
+// ==========================================================
+
+function handleAdminAction(data) {
+  const action = data.action;
+  if (action === "adminRosterStatsGet") {
+    const user = requireRole(data.token, ["admin", "manager"]);
+    if (user.mustChange) throw new Error("Vui lòng đổi mật khẩu trước khi sử dụng.");
+    return getRosterStats();
+  }
+  if (action === "adminRosterTotalSave") {
+    const user = requireRole(data.token, ["admin"]);
+    if (user.mustChange) throw new Error("Vui lòng đổi mật khẩu trước khi sử dụng.");
+    return saveRosterTotalValue(data.tongQuanSo, user);
+  }
+  if (action === "adminVisitSummarySecure") {
+  const user = requireRole(
+    data.token,
+    ["admin", "manager"]
+  );
+
+  if (user.mustChange) {
+    throw new Error("Vui lòng đổi mật khẩu.");
+  }
+
+  return thongKeThamThan(data.token);
+}
+  if (action === "adminDashboardSummary") {
+  const user = requireRole(data.token, ["admin", "manager"]);
+
+  if (user.mustChange) {
+    throw new Error("Vui lòng đổi mật khẩu trước khi sử dụng.");
+  }
+
+  const result = thongKeThamThan(data.token);
+
+  return {
+    success: true,
+    role: user.role,
+    thongke: result.thongke
+  };
+}
+  if (action === "adminVisitSummary") {
+  return thongKeThamThan(data.token);
+}
+if (action === "adminReportAccess") {
+  const user = requireRole(data.token, ["admin", "manager"]);
+
+  if (user.role === "manager" && !String(user.donvi || "").trim()) {
+    throw new Error("Tài khoản chưa được phân công đơn vị.");
+  }
+
+  return {
+    success: true,
+    role: user.role,
+    donvi: user.donvi || "",
+    canViewSummary: user.role === "admin",
+    canApprove: user.role === "manager"
+  };
+}
+  if (action === "adminLogin") {
+    const username = String(data.username || "").trim().toLowerCase();
+    const password = String(data.password || "");
+    const user = findUser(username);
+
+    if (!user || !user.active || hashPassword(password, user.salt) !== user.passwordHash) {
+      writeLog(null, "ĐĂNG NHẬP THẤT BẠI", username);
+      throw new Error("Tên đăng nhập hoặc mật khẩu không chính xác.");
+    }
+
+    const token = createSession(user);
+    writeLog(user, "ĐĂNG NHẬP", "Đăng nhập hệ thống");
+
+    return {
+      success: true,
+      token: token,
+      user: {
+  username: user.username,
+  fullname: user.fullname,
+  role: user.role,
+  mustChange: user.mustChange,
+  donvi: user.donvi
+}
+    };
+  }
+
+  if (action === "adminLogout") {
+    const user = getSession(data.token);
+    if (data.token) {
+      CacheService.getScriptCache().remove("SESSION_" + data.token);
+    }
+    if (user) writeLog(user, "ĐĂNG XUẤT", "Đăng xuất hệ thống");
+    return { success: true, message: "Đã đăng xuất." };
+  }
+
+  if (action === "adminChangePassword") {
+    const user = requireRole(data.token, ROLES);
+    const oldPassword = String(data.oldPassword || "");
+    const newPassword = String(data.newPassword || "");
+    const record = findUser(user.username);
+
+    if (hashPassword(oldPassword, record.salt) !== record.passwordHash) {
+      throw new Error("Mật khẩu hiện tại không chính xác.");
+    }
+
+    if (!validPassword(newPassword)) {
+      throw new Error("Mật khẩu mới phải có ít nhất 8 ký tự.");
+    }
+
+    const salt = createSalt();
+    const s = getUserSheet();
+
+    s.getRange(record.row, 2).setValue(hashPassword(newPassword, salt));
+    s.getRange(record.row, 3).setValue(salt);
+    s.getRange(record.row, 8).setValue(getCurrentTime());
+    s.getRange(record.row, 9).setValue(false);
+
+    writeLog(user, "ĐỔI MẬT KHẨU", "Người dùng tự đổi mật khẩu");
+
+    return { success: true, message: "Đổi mật khẩu thành công." };
+  }
+
+  // Danh sách tài khoản: chỉ quản trị viên
+  if (action === "adminUserList") {
+    const user = requireRole(data.token, ["admin"]);
+    return { success: true, users: getUsers() };
+  }
+
+  if (action === "adminUserSave") {
+    const user = requireRole(data.token, ["admin"]);
+    return { success: true, message: saveUser(data, user) };
+  }
+
+  if (action === "adminUserDisable") {
+    const user = requireRole(data.token, ["admin"]);
+    return { success: true, message: disableUser(data.username, user) };
+  }
+
+  if (action === "adminUserResetPassword") {
+    const user = requireRole(data.token, ["admin"]);
+    return {
+      success: true,
+      message: resetUserPassword(data.username, data.newPassword, user)
+    };
+  }
+
+  if (action === "adminConfigGet") {
+    requireRole(data.token, ["admin"]);
+    return { success: true, config: readConfig() };
+  }
+
+  if (action === "adminConfigSave") {
+    const user = requireRole(data.token, ["admin"]);
+    return { success: true, message: saveConfig(data.config || {}, user) };
+  }
+
+  if (action === "adminLogList") {
+    requireRole(data.token, ["admin"]);
+
+    const s = getLogSheet();
+    const values = s.getDataRange().getDisplayValues();
+    const logs = [];
+
+    for (let i = values.length - 1; i >= 1 && logs.length < 200; i--) {
+      logs.push({
+        time: values[i][0],
+        username: values[i][1],
+        fullname: values[i][2],
+        action: values[i][3],
+        detail: values[i][4],
+        role: values[i][5]
+      });
+    }
+
+    return { success: true, logs: logs };
+  }
+
+  if (action === "adminSessionCheck") {
+    const user = requireRole(data.token, ROLES);
+    return {
+      success: true,
+      user: user
+    };
+  }
+
+  return null;
+}
+
+// ==========================================================
+// ĐỌC DỮ LIỆU - GIỮ TƯƠNG THÍCH HTML CŨ
+// ==========================================================
+
+
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) || {};
+
+    if (
+      !String(params.cccd || "").trim() &&
+      !String(params.sdt || "").trim() &&
+      !String(params.timkiem || "").trim() &&
+      !String(params.maQR || "").trim()
+    ) {
+      throw new Error("Vui lòng sử dụng chức năng tra cứu.");
+    }
+
+    const sheet = getSheet();
+    const duLieu = sheet.getDataRange().getValues();
+
+    const cccdInput = e && e.parameter && e.parameter.cccd
+      ? String(e.parameter.cccd).trim() : "";
+
+    const sdtInput = e && e.parameter && e.parameter.sdt
+      ? String(e.parameter.sdt).trim() : "";
+
+    const timKiemInput = e && e.parameter && e.parameter.timkiem
+      ? String(e.parameter.timkiem).trim() : "";
+
+    const maQRInput = e && e.parameter && e.parameter.maQR
+      ? String(e.parameter.maQR).trim() : "";
+
+    const ketQua = [];
+
+    for (let i = 1; i < duLieu.length; i++) {
+      const cccd = String(duLieu[i][1] || "").trim();
+      const sdt = String(duLieu[i][6] || "").trim();
+      const maQR = String(duLieu[i][13] || "").trim();
+
+      if (cccdInput && cccd !== cccdInput) continue;
+      if (sdtInput && sdt !== sdtInput) continue;
+
+      if (
+        timKiemInput &&
+        cccd !== timKiemInput &&
+        sdt !== timKiemInput
+      ) continue;
+
+      if (maQRInput && maQR !== maQRInput) continue;
+
+      ketQua.push({
+        hoten: duLieu[i][0],
+        cccd: duLieu[i][1],
+        quanhe: duLieu[i][2],
+        soluong: duLieu[i][3],
+        phuongtien: duLieu[i][4],
+        quannhan: duLieu[i][5],
+        sdt: duLieu[i][6],
+        tinhthanhpho: duLieu[i][7],
+        donvi: duLieu[i][8],
+        dukienthoigiantham: duLieu[i][9],
+        trangthai: duLieu[i][10] || "Chờ duyệt",
+        thoigianvao: duLieu[i][11] || "",
+        thoigianra: duLieu[i][12] || "",
+        maQR: maQR
+      });
+    }
+
+    return jsonResponse(ketQua);
+
+  } catch (err) {
+    return jsonResponse({
+      success: false,
+      message: err.message
+    });
+  }
+}
+
+
+// ==========================================================
+// GHI DỮ LIỆU
+// ==========================================================
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonResponse({
+        success: false,
+        message: "Không có dữ liệu gửi lên."
+      });
+    }
+
+    let data;
+
+    try {
+      data = JSON.parse(e.postData.contents);
+    } catch (err) {
+      return jsonResponse({
+        success: false,
+        message: "Dữ liệu JSON không hợp lệ."
+      });
+    }
+
+    lock.waitLock(20000);
+
+    // Các API quản trị
+    const adminResult = handleAdminAction(data);
+    if (adminResult !== null) {
+      return jsonResponse(adminResult);
+    }
+
+    const sheet = getSheet();
+    const action = data.action || "";
+
+    // XÁC NHẬN TỪNG THÂN NHÂN VÀO ĐƠN VỊ
+    if (action === "memberCheckin") {
+      const user = requireRole(data.token, ["admin", "gate"]);
+      const maQR = String(data.maQR || "").trim();
+      const stt = Number(data.stt);
+
+      if (!maQR || !Number.isInteger(stt) || stt < 1) {
+        throw new Error("Thông tin mã QR hoặc số thứ tự thân nhân không hợp lệ.");
+      }
+
+      const row = findRowByQR(sheet, maQR);
+      if (row === -1) throw new Error("Mã QR không tồn tại.");
+
+      const trangThaiDon = String(
+        sheet.getRange(row, 11).getValue() || "Chờ duyệt"
+      ).trim();
+
+      if (trangThaiDon !== "Đã duyệt" && trangThaiDon !== "Đã vào") {
+        throw new Error("Đơn chưa được duyệt hoặc lượt thăm đã kết thúc.");
+      }
+
+      const memberSheet = getMemberSheet();
+      const values = memberSheet.getDataRange().getDisplayValues();
+      let memberRow = -1;
+
+      for (let i = 1; i < values.length; i++) {
+        if (
+          String(values[i][0]).trim() === maQR &&
+          Number(values[i][1]) === stt
+        ) {
+          memberRow = i + 1;
+          break;
+        }
+      }
+
+      if (memberRow === -1) {
+        throw new Error("Không tìm thấy thân nhân trong danh sách.");
+      }
+
+      const memberStatus = String(
+        memberSheet.getRange(memberRow, 6).getValue()
+      ).trim();
+
+      if (memberStatus === "Đã vào") {
+        throw new Error("Thân nhân này đã được xác nhận vào.");
+      }
+
+      if (memberStatus === "Đã ra") {
+        throw new Error("Thân nhân này đã kết thúc lượt thăm.");
+      }
+
+      if (memberStatus !== "Chưa vào") {
+        throw new Error("Trạng thái thân nhân không hợp lệ.");
+      }
+
+      const time = getCurrentTime();
+
+      memberSheet.getRange(memberRow, 6).setValue("Đã vào");
+      memberSheet.getRange(memberRow, 7).setValue(time);
+
+      // Cập nhật trạng thái phiếu nhóm
+      if (trangThaiDon === "Đã duyệt") {
+        sheet.getRange(row, 11).setValue("Đã vào");
+        sheet.getRange(row, 12).setValue(time);
+      }
+
+      SpreadsheetApp.flush();
+
+      const hoTen = memberSheet.getRange(memberRow, 3).getDisplayValue();
+      writeLog(user, "XÁC NHẬN THÂN NHÂN VÀO", maQR + " - " + hoTen);
+
+      return jsonResponse({
+        success: true,
+        action: "memberCheckin",
+        message: "Đã xác nhận thân nhân vào đơn vị.",
+        maQR: maQR,
+        stt: stt,
+        hoten: hoTen,
+        thoigianvao: time
+      });
+    }
+
+    // XÁC NHẬN VÀO
+
+    
+    
+// XÁC NHẬN CẢ NHÓM THÂN NHÂN VÀO ĐƠN VỊ
+if (action === "checkin") {
+  const user = requireRole(data.token, ["admin", "gate"]);
+  const maQR = String(data.maQR || "").trim();
+
+  if (!maQR) throw new Error("Thiếu mã QR.");
+
+  const row = findRowByQR(sheet, maQR);
+  if (row === -1) throw new Error("Mã QR không tồn tại.");
+
+  const status = String(
+    sheet.getRange(row, 11).getValue() || "Chờ duyệt"
+  ).trim();
+
+  if (status === "Đã vào") {
+    throw new Error("Cả đoàn đã được xác nhận vào trước đó.");
+  }
+
+  if (status === "Đã ra") {
+    throw new Error("Lượt thăm đã kết thúc. Không thể sử dụng lại mã QR.");
+  }
+
+  if (status !== "Đã duyệt") {
+    throw new Error("Đơn chưa được duyệt. Không thể xác nhận vào.");
+  }
+
+  const memberSheet = getMemberSheet();
+  const members = memberSheet.getDataRange().getDisplayValues();
+  const memberRows = [];
+
+  for (let i = 1; i < members.length; i++) {
+    if (String(members[i][0]).trim() === maQR) {
+      if (String(members[i][5]).trim() !== "Chưa vào") {
+        throw new Error("Danh sách thân nhân có trạng thái không hợp lệ. Không thể xác nhận vào.");
+      }
+      memberRows.push(i + 1);
+    }
+  }
+
+  if (memberRows.length === 0) {
+    throw new Error("Không tìm thấy danh sách thân nhân của mã QR này.");
+  }
+
+  const time = getCurrentTime();
+
+  // Cập nhật tất cả thân nhân cùng vào
+  memberRows.forEach(r => {
+    memberSheet.getRange(r, 6, 1, 2).setValues([
+      ["Đã vào", time]
+    ]);
+  });
+
+  // Cập nhật phiếu đăng ký nhóm
+  sheet.getRange(row, 11).setValue("Đã vào");
+  sheet.getRange(row, 12).setValue(time);
+
+  SpreadsheetApp.flush();
+
+  writeLog(
+    user,
+    "XÁC NHẬN CẢ ĐOÀN VÀO",
+    maQR + " - " + memberRows.length + " thân nhân"
+  );
+
+  return jsonResponse({
+    success: true,
+    action: "checkin",
+    message: "Đã xác nhận toàn bộ " + memberRows.length + " thân nhân vào đơn vị.",
+    maQR: maQR,
+    soluong: memberRows.length,
+    thoigianvao: time
+  });
+}
+
+    // XÁC NHẬN TỪNG THÂN NHÂN RA KHỎI ĐƠN VỊ
+    if (action === "memberCheckout") {
+      const user = requireRole(data.token, ["admin", "gate"]);
+      const maQR = String(data.maQR || "").trim();
+      const stt = Number(data.stt);
+
+      if (!maQR || !Number.isInteger(stt) || stt < 1) {
+        throw new Error("Thông tin mã QR hoặc số thứ tự thân nhân không hợp lệ.");
+      }
+
+      const row = findRowByQR(sheet, maQR);
+      if (row === -1) throw new Error("Mã QR không tồn tại.");
+
+      const trangThaiDon = String(
+        sheet.getRange(row, 11).getValue() || ""
+      ).trim();
+
+      if (trangThaiDon !== "Đã vào") {
+        throw new Error("Lượt thăm chưa bắt đầu hoặc đã kết thúc.");
+      }
+
+      const memberSheet = getMemberSheet();
+      const values = memberSheet.getDataRange().getDisplayValues();
+      let memberRow = -1;
+
+      for (let i = 1; i < values.length; i++) {
+        if (
+          String(values[i][0]).trim() === maQR &&
+          Number(values[i][1]) === stt
+        ) {
+          memberRow = i + 1;
+          break;
+        }
+      }
+
+      if (memberRow === -1) {
+        throw new Error("Không tìm thấy thân nhân trong danh sách.");
+      }
+
+      const memberStatus = String(
+        memberSheet.getRange(memberRow, 6).getValue()
+      ).trim();
+
+      if (memberStatus === "Đã ra") {
+        throw new Error("Thân nhân này đã được xác nhận ra trước đó.");
+      }
+
+      if (memberStatus !== "Đã vào") {
+        throw new Error("Thân nhân này chưa được xác nhận vào.");
+      }
+
+      const time = getCurrentTime();
+
+      memberSheet.getRange(memberRow, 6).setValue("Đã ra");
+      memberSheet.getRange(memberRow, 8).setValue(time);
+
+      // Chỉ kết thúc phiếu nhóm khi tất cả thân nhân đã ra
+      const updatedMembers = getMembersByQR(maQR);
+      const tatCaDaRa = updatedMembers.length > 0 &&
+        updatedMembers.every(member => member.trangthai === "Đã ra");
+
+      if (tatCaDaRa) {
+        sheet.getRange(row, 11).setValue("Đã ra");
+        sheet.getRange(row, 13).setValue(time);
+      }
+
+      SpreadsheetApp.flush();
+
+      const hoTen = memberSheet.getRange(memberRow, 3).getDisplayValue();
+      writeLog(user, "XÁC NHẬN THÂN NHÂN RA", maQR + " - " + hoTen);
+
+      return jsonResponse({
+        success: true,
+        action: "memberCheckout",
+        message: "Đã xác nhận thân nhân ra khỏi đơn vị.",
+        maQR: maQR,
+        stt: stt,
+        hoten: hoTen,
+        thoigianra: time,
+        tatCaDaRa: tatCaDaRa
+      });
+    }
+
+    // XÁC NHẬN RA
+    
+// XÁC NHẬN CẢ NHÓM THÂN NHÂN RA KHỎI ĐƠN VỊ
+if (action === "checkout") {
+  const user = requireRole(data.token, ["admin", "gate"]);
+  const maQR = String(data.maQR || "").trim();
+
+  if (!maQR) throw new Error("Thiếu mã QR.");
+
+  const row = findRowByQR(sheet, maQR);
+  if (row === -1) throw new Error("Mã QR không tồn tại.");
+
+  const status = String(
+    sheet.getRange(row, 11).getValue() || ""
+  ).trim();
+
+  if (status === "Đã ra") {
+    throw new Error("Cả đoàn đã được xác nhận ra trước đó.");
+  }
+
+  if (status !== "Đã vào") {
+    throw new Error("Đoàn chưa được xác nhận vào đơn vị.");
+  }
+
+  const memberSheet = getMemberSheet();
+  const members = memberSheet.getDataRange().getDisplayValues();
+  const memberRows = [];
+
+  for (let i = 1; i < members.length; i++) {
+    if (String(members[i][0]).trim() === maQR) {
+      if (String(members[i][5]).trim() !== "Đã vào") {
+        throw new Error("Có thân nhân chưa được xác nhận vào. Không thể xác nhận cả đoàn ra.");
+      }
+      memberRows.push(i + 1);
+    }
+  }
+
+  if (memberRows.length === 0) {
+    throw new Error("Không tìm thấy danh sách thân nhân của mã QR này.");
+  }
+
+  const time = getCurrentTime();
+
+  // Cập nhật tất cả thân nhân cùng ra
+  memberRows.forEach(r => {
+    memberSheet.getRange(r, 6).setValue("Đã ra");
+    memberSheet.getRange(r, 8).setValue(time);
+  });
+
+  // Cập nhật phiếu đăng ký nhóm
+  sheet.getRange(row, 11).setValue("Đã ra");
+  sheet.getRange(row, 13).setValue(time);
+
+  SpreadsheetApp.flush();
+
+  writeLog(
+    user,
+    "XÁC NHẬN CẢ ĐOÀN RA",
+    maQR + " - " + memberRows.length + " thân nhân"
+  );
+
+  return jsonResponse({
+    success: true,
+    action: "checkout",
+    message: "Đã xác nhận toàn bộ " + memberRows.length + " thân nhân ra khỏi đơn vị.",
+    maQR: maQR,
+    soluong: memberRows.length,
+    thoigianra: time
+  });
+}
+
+
+    // DUYỆT ĐƠN
+    if (action === "update") {
+  const user = requireRole(data.token, ["manager"]);
+      const rowIndex = Number(data.row);
+
+      if (!Number.isInteger(rowIndex) || rowIndex < 0) {
+        throw new Error("Số thứ tự đơn không hợp lệ.");
+      }
+
+      const sheetRow = rowIndex + 2;
+      if (sheetRow > sheet.getLastRow()) throw new Error("Không tìm thấy đơn đăng ký.");
+const donViDangKy = sheet.getRange(sheetRow, 9)
+  .getDisplayValue();
+
+kiemTraQuyenDonVi(user, donViDangKy);
+      const newStatus = String(data.trangthai || "").trim();
+
+      if (!["Chờ duyệt", "Đã duyệt", "Từ chối"].includes(newStatus)) {
+        throw new Error("Trạng thái không hợp lệ.");
+      }
+
+      const oldStatus = String(sheet.getRange(sheetRow, 11).getValue() || "").trim();
+
+      if (oldStatus === "Đã vào" || oldStatus === "Đã ra") {
+        throw new Error("Không thể thay đổi trạng thái của lượt thăm đã bắt đầu.");
+      }
+
+      sheet.getRange(sheetRow, 11).setValue(newStatus);
+      writeLog(user, "CẬP NHẬT ĐĂNG KÝ", "Dòng " + sheetRow + ": " + newStatus);
+
+      return jsonResponse({ success: true, message: "Cập nhật trạng thái thành công." });
+    }
+
+    // XÓA ĐƠN
+    if (action === "delete") {
+      const user = requireRole(data.token, ["admin", "manager"]);
+      const rowIndex = Number(data.row);
+
+      if (!Number.isInteger(rowIndex) || rowIndex < 0) {
+        throw new Error("Số thứ tự đơn không hợp lệ.");
+      }
+
+      const sheetRow = rowIndex + 2;
+      if (sheetRow > sheet.getLastRow()) throw new Error("Không tìm thấy đơn cần xóa.");
+const donViDangKy = sheet.getRange(sheetRow, 9)
+  .getDisplayValue();
+
+kiemTraQuyenDonVi(user, donViDangKy);
+
+const trangThaiHienTai = String(
+  sheet.getRange(sheetRow, 11).getDisplayValue()
+).trim();
+
+if (
+  trangThaiHienTai === "Đã vào" ||
+  trangThaiHienTai === "Đã ra"
+) {
+  throw new Error(
+    "Không thể xóa lượt thăm đã diễn ra."
+  );
+}
+
+sheet.deleteRow(sheetRow);
+      writeLog(user, "XÓA ĐĂNG KÝ", "Dòng " + sheetRow);
+
+      return jsonResponse({ success: true, message: "Đã xóa đơn đăng ký." });
+    }
+
+    // TƯƠNG THÍCH CHỨC NĂNG KHÁCH RA CŨ BẰNG CCCD
+    if (action === "ra") {
+      const user = requireRole(data.token, ["admin", "gate"]);
+      const cccd = String(data.cccd || "").trim();
+      const values = sheet.getDataRange().getValues();
+      let found = false;
+
+      for (let i = 1; i < values.length; i++) {
+        if (
+          String(values[i][1] || "").trim() === cccd &&
+          values[i][10] !== "Đã ra" &&
+          values[i][10] === "Đã vào"
+        ) {
+          sheet.getRange(i + 1, 11).setValue("Đã ra");
+          sheet.getRange(i + 1, 13).setValue(data.thoigianra || getCurrentTime());
+          found = true;
+          break;
+        }
+      }
+
+      if (!found) throw new Error("Không tìm thấy lượt thăm đang ở trong đơn vị.");
+
+      writeLog(user, "XÁC NHẬN RA BẰNG CCCD", cccd);
+      return jsonResponse({ success: true, message: "Đã cập nhật khách ra." });
+    }
+
+    
+// ĐĂNG KÝ MỚI - LƯU NHÓM VÀ CHI TIẾT TỪNG THÂN NHÂN
+
+const danhSachThanNhan = Array.isArray(data.danhSachThanNhan)
+  ? data.danhSachThanNhan
+  : [];
+
+if (danhSachThanNhan.length < 1 || danhSachThanNhan.length > 10) {
+  throw new Error("Danh sách thân nhân không hợp lệ.");
+}
+
+// Kiểm tra thông tin từng thân nhân
+danhSachThanNhan.forEach((tv, index) => {
+  if (!String(tv.hoten || "").trim()) {
+    throw new Error("Vui lòng nhập họ tên thân nhân thứ " + (index + 1));
+  }
+
+  if (!String(tv.quanhe || "").trim()) {
+    throw new Error("Vui lòng nhập mối quan hệ thân nhân thứ " + (index + 1));
+  }
+});
+
+const maQR = "THAM-" + Utilities.getUuid().replace(/-/g, "").toUpperCase();
+const time = getCurrentTime();
+const thanNhanDau = danhSachThanNhan[0];
+
+// 1. LƯU THÔNG TIN PHIẾU ĐĂNG KÝ VÀO SHEET CHÍNH
+sheet.appendRow([
+  thanNhanDau.hoten || "",
+  thanNhanDau.cccd ? "'" + thanNhanDau.cccd : "",
+  thanNhanDau.quanhe || "",
+  danhSachThanNhan.length,
+  data.phuongtien || "",
+  data.quannhan || "",
+  "'" + (data.sdt || ""),
+  data.tinhthanhpho || "",
+  data.donvi || "",
+  data.dukienthoigiantham || "",
+  "Chờ duyệt",
+  "",
+  "",
+  maQR
+]);
+
+// 2. LƯU TỪNG THÂN NHÂN VÀO SHEET CHI TIẾT
+const memberSheet = getMemberSheet();
+
+const memberRows = danhSachThanNhan.map((tv, index) => [
+  maQR,
+  index + 1,
+  tv.hoten || "",
+  tv.cccd ? "'" + tv.cccd : "",
+  tv.quanhe || "",
+  "Chưa vào",
+  "",
+  ""
+]);
+
+memberSheet.getRange(
+  memberSheet.getLastRow() + 1,
+  1,
+  memberRows.length,
+  8
+).setValues(memberRows);
+
+SpreadsheetApp.flush();
+
+return jsonResponse({
+  success: true,
+  message: "Đăng ký thành công.",
+  maQR: maQR,
+  thoigiandangky: time
+});
+
+
+  } catch (err) {
+    return jsonResponse({
+      success: false,
+      message: err.message || "Có lỗi xảy ra."
+    });
+
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+// KHỞI TẠO BẢNG CHI TIẾT THÂN NHÂN
+function khoiTaoBangThanNhan() {
+  const s = getMemberSheet();
+  s.setFrozenRows(1);
+  Logger.log("Đã tạo hoặc kiểm tra bảng CHI_TIET_THAN_NHAN.");
+}
+
+// ==========================================================
+// KHỞI TẠO BẢNG DANH SÁCH QUÂN NHÂN
+// ==========================================================
+
+function khoiTaoBangQuanNhan() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName("QUAN_NHAN");
+
+  if (!sheet) {
+    sheet = ss.insertSheet("QUAN_NHAN");
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange("A1:E1").setValues([[
+      "Mã hồ sơ",
+      "Họ và tên",
+      "Cấp bậc",
+      "Đơn vị",
+      "Ngày cập nhật"
+    ]]);
+  }
+
+  sheet.setFrozenRows(1);
+
+  sheet.getRange("A1:E1")
+    .setBackground("#073d2b")
+    .setFontColor("#ffffff")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center");
+
+  sheet.setRowHeight(1, 35);
+  sheet.setColumnWidth(1, 150);
+  sheet.setColumnWidth(2, 250);
+  sheet.setColumnWidth(3, 130);
+  sheet.setColumnWidth(4, 180);
+  sheet.setColumnWidth(5, 180);
+
+  SpreadsheetApp.flush();
+
+  Logger.log("Đã khởi tạo bảng QUAN_NHAN thành công.");
+}
+function kiemTraQuyenDonVi(user, donvi) {
+  if (!user) {
+    throw new Error("Bạn chưa đăng nhập.");
+  }
+
+  if (user.role === "admin") {
+    return true;
+  }
+
+  if (user.role !== "manager") {
+    throw new Error("Bạn không có quyền thực hiện.");
+  }
+
+  const donViPhuTrach = String(user.donvi || "")
+    .trim().toLowerCase();
+
+  const donViYeuCau = String(donvi || "")
+    .trim().toLowerCase();
+
+  if (!donViPhuTrach) {
+    throw new Error("Tài khoản chưa được phân công đơn vị.");
+  }
+
+  if (donViPhuTrach !== donViYeuCau) {
+    throw new Error("Bạn không có quyền quản lý đơn vị này.");
+  }
+
+  return true;
+}
+function kiemTraCauHinhPhanQuyen() {
+  const users = getUsers();
+
+  const managers = users.filter(
+    u => u.role === "manager" && u.active
+  );
+
+  const missing = managers.filter(
+    u => !String(u.donvi || "").trim()
+  );
+
+  Logger.log("Số tài khoản quản lý: " + managers.length);
+  Logger.log("Số tài khoản chưa được gán đơn vị: " + missing.length);
+
+  if (missing.length === 0) {
+    Logger.log("Cấu hình phân quyền hợp lệ.");
+  } else {
+    Logger.log("Cần bổ sung đơn vị phụ trách trong cột J.");
+  }
+}
+function thongKeThamThan(token) {
+  const user = requireRole(token, ["admin", "manager"]);
+
+  if (user.role === "manager" && !user.donvi) {
+    throw new Error("Chưa được phân công đơn vị.");
+  }
+
+  const rows = getSheet().getDataRange().getDisplayValues();
+
+  const result = {
+    tongDon: 0,
+    choDuyet: 0,
+    daDuyet: 0,
+    tuChoi: 0,
+    daVao: 0,
+    daRa: 0,
+    tongLuotTham: 0,
+    tongKhachDangKy: 0
+  };
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+
+    if (!String(r[13] || "").trim()) continue;
+
+    if (user.role === "manager") {
+      if (
+        String(r[8]).trim().toLowerCase() !==
+        String(user.donvi).trim().toLowerCase()
+      ) continue;
+    }
+
+    const status = String(r[10] || "Chờ duyệt").trim();
+
+    result.tongDon++;
+    result.tongKhachDangKy += Number(r[3]) || 0;
+
+    if (status === "Chờ duyệt") result.choDuyet++;
+    if (status === "Đã duyệt") result.daDuyet++;
+    if (status === "Từ chối") result.tuChoi++;
+    if (status === "Đã vào") result.daVao++;
+    if (status === "Đã ra") result.daRa++;
+  }
+
+  result.tongLuotTham = result.daVao + result.daRa;
+
+  return {
+    success: true,
+    thongke: result
+  };
+}
+function getQuanNhanSheet() {
+  const sheet = SpreadsheetApp
+    .getActiveSpreadsheet()
+    .getSheetByName("QUAN_NHAN");
+
+  if (!sheet) {
+    throw new Error("Không tìm thấy bảng QUAN_NHAN.");
+  }
+
+  const headers = [
+    "Mã hồ sơ",
+    "Họ và tên",
+    "Cấp bậc",
+    "Đơn vị",
+    "Ngày cập nhật"
+  ];
+
+  const current = sheet
+    .getRange(1, 1, 1, 5)
+    .getDisplayValues()[0];
+
+  if (headers.some((h, i) => h !== current[i])) {
+    throw new Error("Cấu trúc bảng QUAN_NHAN không hợp lệ.");
+  }
+
+  return sheet;
+}
+function kiemTraBangQuanNhan() {
+  const sheet = getQuanNhanSheet();
+
+  Logger.log("Tên bảng: " + sheet.getName());
+  Logger.log("Kết nối thành công.");
+  Logger.log("Cấu trúc bảng hợp lệ.");
+}
+function kiemTraDuLieuThamThan() {
+  const sheet = getSheet();
+  const rows = sheet.getDataRange().getDisplayValues();
+
+  const result = {
+    tongDangKy: 0,
+    choDuyet: 0,
+    daDuyet: 0,
+    daVao: 0,
+    daRa: 0,
+    tuChoi: 0
+  };
+
+  rows.slice(1).forEach(r => {
+    if (!String(r[13] || "").trim()) return;
+
+    result.tongDangKy++;
+
+    const status = String(r[10] || "Chờ duyệt").trim();
+
+    if (status === "Chờ duyệt") result.choDuyet++;
+    if (status === "Đã duyệt") result.daDuyet++;
+    if (status === "Đã vào") result.daVao++;
+    if (status === "Đã ra") result.daRa++;
+    if (status === "Từ chối") result.tuChoi++;
+  });
+
+  Logger.log(JSON.stringify(result, null, 2));
+}
+function kiemTraDanhSachQuanNhan() {
+  const sheet = getQuanNhanSheet();
+  const rows = sheet.getDataRange().getDisplayValues();
+  const ids = new Set();
+
+  let soDongThieuThongTin = 0;
+  let soDongTrungMa = 0;
+
+  rows.slice(1).forEach(r => {
+    if (r.every(v => !String(v).trim())) return;
+
+    const id = String(r[0]).trim();
+
+    if (!id || !r[1].trim() || !r[3].trim()) {
+      soDongThieuThongTin++;
+    }
+
+    if (id) {
+      if (ids.has(id)) soDongTrungMa++;
+      ids.add(id);
+    }
+  });
+
+  Logger.log("Số dòng thiếu thông tin: " + soDongThieuThongTin);
+  Logger.log("Số dòng trùng mã: " + soDongTrungMa);
+}
